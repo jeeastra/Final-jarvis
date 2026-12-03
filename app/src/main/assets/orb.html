@@ -1,0 +1,369 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
+<title>J.A.R.V.I.S Orb</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    width: 100%; height: 100%; overflow: hidden;
+    background: #05060A;
+    display: flex; align-items: center; justify-content: center;
+  }
+  canvas {
+    width: 100%; height: 100%; display: block;
+    transition: filter 0.35s ease;
+  }
+</style>
+</head>
+<body>
+<canvas id="orb"></canvas>
+<script>
+(() => {
+  const canvas = document.getElementById('orb');
+  const ctx = canvas.getContext('2d');
+
+  let state = 'idle'; // idle | listening | thinking | speaking | error
+  let audioLevel = 0;
+  let targetAudio = 0;
+  let hueDeg = 0;
+  let explicitEmoji = '';
+  let currEmoji = '';
+  let prevEmoji = '';
+  let emojiFadeStart = 0;
+  const EMOJI_FADE_MS = 150;
+  let thinkStart = 0;
+
+  // 64 Fibonacci points on unit sphere + nearest-neighbor wireframe edges
+  const N_PTS = 64;
+  const pts = [];
+  const goldenAngle = Math.PI * (3 - Math.sqrt(5));
+  for (let i = 0; i < N_PTS; i++) {
+    const y = 1 - (i / (N_PTS - 1)) * 2;
+    const r = Math.sqrt(Math.max(0, 1 - y * y));
+    const theta = goldenAngle * i;
+    pts.push({ x: Math.cos(theta) * r, y, z: Math.sin(theta) * r });
+  }
+  const edges = [];
+  for (let i = 0; i < N_PTS; i++) {
+    const dists = [];
+    for (let j = 0; j < N_PTS; j++) {
+      if (i === j) continue;
+      const dx = pts[i].x - pts[j].x;
+      const dy = pts[i].y - pts[j].y;
+      const dz = pts[i].z - pts[j].z;
+      const d = Math.hypot(dx, dy, dz);
+      if (d < 0.63) dists.push({ j, d });
+    }
+    dists.sort((a, b) => a.d - b.d);
+    for (let k = 0; k < Math.min(5, dists.length); k++) {
+      const j = dists[k].j;
+      if (i < j) edges.push([i, j]);
+    }
+  }
+
+  // 34 radial rays
+  const N_RAYS = 34;
+  const rays = [];
+  for (let i = 0; i < N_RAYS; i++) {
+    rays.push({
+      angle: (i / N_RAYS) * Math.PI * 2 + (Math.random() - 0.5) * 0.08,
+      baseLen: 0.72 + Math.random() * 0.72,
+      phase: Math.random() * Math.PI * 2,
+      speed: 0.7 + Math.random() * 1.4,
+      width: 0.9 + Math.random() * 1.4,
+      bright: i % 5 === 0
+    });
+  }
+
+  // 5 thick rotating arcs + thin outer orbital rings
+  const arcs = [
+    { rMul: 1.08, start: 0.2, len: 1.45, thick: 4.5, speed: 0.38, tilt: 0.0 },
+    { rMul: 1.24, start: 2.1, len: 1.9,  thick: 5.8, speed: -0.29, tilt: 0.12 },
+    { rMul: 1.38, start: 4.0, len: 1.25, thick: 3.4, speed: 0.46, tilt: -0.1 },
+    { rMul: 1.52, start: 0.9, len: 1.7,  thick: 6.2, speed: -0.22, tilt: 0.08 },
+    { rMul: 1.65, start: 3.3, len: 1.1,  thick: 3.0, speed: 0.31, tilt: -0.14 }
+  ];
+
+  // ~500 orbiting golden-orange particles in 3D tilted orbital streams
+  const N_PARTICLES = 500;
+  const particles = [];
+  for (let i = 0; i < N_PARTICLES; i++) {
+    const stream = i % 3;
+    const radius = stream === 0 ? (1.12 + Math.random() * 0.52)
+                 : stream === 1 ? (1.30 + Math.random() * 0.62)
+                 : (0.95 + Math.random() * 0.92);
+    particles.push({
+      angle: Math.random() * Math.PI * 2,
+      r: radius,
+      speed: (0.18 + Math.random() * 0.42) * (stream === 1 ? -1 : 1),
+      tiltX: stream === 0 ? 0.35 : stream === 1 ? -0.58 : 0.85,
+      tiltY: stream === 0 ? 0.15 : stream === 1 ? 0.52 : -0.45,
+      jitter: (Math.random() - 0.5) * 0.18,
+      size: 0.9 + Math.random() * 2.1,
+      alpha: 0.35 + Math.random() * 0.65,
+      phase: Math.random() * Math.PI * 2
+    });
+  }
+
+  let W = 300, H = 300, DPR = 1;
+  function resize() {
+    DPR = Math.min(window.devicePixelRatio || 1, 2.5);
+    W = window.innerWidth || 300;
+    H = window.innerHeight || 300;
+    canvas.width = Math.floor(W * DPR);
+    canvas.height = Math.floor(H * DPR);
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  function setEmojiInternal(next) {
+    if (next === currEmoji) return;
+    prevEmoji = currEmoji;
+    currEmoji = next;
+    emojiFadeStart = performance.now();
+  }
+
+  function resolveEmoji(now) {
+    if (explicitEmoji) return explicitEmoji;
+    if (state === 'thinking') {
+      const idx = Math.floor((now - thinkStart) / 700) % 2;
+      return idx === 0 ? '⏳' : '🧠';
+    }
+    if (state === 'listening') return '👂';
+    if (state === 'speaking') return '🗣️';
+    if (state === 'error') return '⚠️';
+    const hr = new Date().getHours();
+    if (hr >= 22 || hr < 5) return '🌙';
+    return '';
+  }
+
+  window.setOrbState = function(nextState) {
+    const s = String(nextState || 'idle').toLowerCase();
+    if (s === 'thinking' && state !== 'thinking') thinkStart = performance.now();
+    state = s;
+  };
+  window.setOrbAudio = function(level) {
+    targetAudio = Math.max(0, Math.min(1, Number(level) || 0));
+  };
+  window.setOrbHue = function(deg) {
+    hueDeg = Number(deg) || 0;
+    canvas.style.filter = hueDeg ? `hue-rotate(${hueDeg}deg)` : 'none';
+  };
+  window.setOrbEmoji = function(emoji) {
+    explicitEmoji = emoji ? String(emoji) : '';
+  };
+
+  canvas.addEventListener('click', () => {
+    try {
+      if (window.OrbBridge && typeof window.OrbBridge.onOrbTap === 'function') {
+        window.OrbBridge.onOrbTap();
+      }
+    } catch (_) {}
+  });
+
+  let rotX = 0, rotY = 0;
+  let lastT = performance.now();
+
+  function draw(now) {
+    requestAnimationFrame(draw);
+    const dt = Math.min(0.05, (now - lastT) / 1000);
+    lastT = now;
+
+    // Smooth audio envelope + synthetic subtle motion for active states
+    let synthetic = 0;
+    if (state === 'speaking') synthetic = 0.25 + 0.22 * Math.sin(now * 0.014) * Math.cos(now * 0.007);
+    else if (state === 'thinking') synthetic = 0.28 + 0.22 * Math.sin(now * 0.011);
+    else if (state === 'listening') synthetic = 0.12 + 0.08 * Math.sin(now * 0.005);
+    else if (state === 'error') synthetic = 0.35 + 0.25 * Math.sin(now * 0.025);
+    const desired = Math.max(targetAudio, synthetic);
+    audioLevel += (desired - audioLevel) * Math.min(1, dt * 12);
+
+    const speedMul = state === 'thinking' ? 2.4 : state === 'speaking' ? 1.55 + audioLevel : state === 'listening' ? 1.15 : state === 'error' ? 2.8 : 0.72;
+    rotY += dt * 0.42 * speedMul;
+    rotX += dt * 0.24 * speedMul;
+
+    // Solid #05060A background
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.fillStyle = '#05060A';
+    ctx.fillRect(0, 0, W, H);
+
+    const cx = W * 0.5;
+    const cy = H * 0.5;
+    const breathe = 1 + (state === 'thinking' ? 0.07 * Math.sin(now * 0.012) : 0.03 * Math.sin(now * 0.0028));
+    const R = Math.min(W, H) * 0.24 * breathe * (1 + audioLevel * 0.09);
+
+    ctx.globalCompositeOperation = 'lighter';
+
+    // 1. Ambient orange aura
+    const aura = ctx.createRadialGradient(cx, cy, R * 0.1, cx, cy, R * 2.15);
+    aura.addColorStop(0, 'rgba(255, 196, 80, 0.38)');
+    aura.addColorStop(0.35, 'rgba(255, 132, 24, 0.18)');
+    aura.addColorStop(0.7, 'rgba(210, 80, 10, 0.06)');
+    aura.addColorStop(1, 'rgba(0, 0, 0, 0)');
+    ctx.fillStyle = aura;
+    ctx.beginPath();
+    ctx.arc(cx, cy, R * 2.15, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 2. ~500 orbiting particles
+    for (let i = 0; i < N_PARTICLES; i++) {
+      const p = particles[i];
+      p.angle += dt * p.speed * speedMul;
+      const a = p.angle;
+      const pr = R * (p.r + p.jitter * Math.sin(now * 0.002 + p.phase) + audioLevel * 0.14);
+      let x = Math.cos(a) * pr;
+      let y = Math.sin(a) * pr;
+      let z = 0;
+      // Tilt around X then Y
+      const y1 = y * Math.cos(p.tiltX) - z * Math.sin(p.tiltX);
+      const z1 = y * Math.sin(p.tiltX) + z * Math.cos(p.tiltX);
+      const x2 = x * Math.cos(p.tiltY) + z1 * Math.sin(p.tiltY);
+      const z2 = -x * Math.sin(p.tiltY) + z1 * Math.cos(p.tiltY);
+      const depth = 0.62 + 0.38 * ((z2 / (R * 2)) + 0.5);
+      const twinkle = 0.65 + 0.35 * Math.sin(now * 0.006 + p.phase);
+      const alpha = Math.max(0.08, Math.min(0.95, p.alpha * depth * twinkle));
+      ctx.fillStyle = p.size > 2.2
+        ? `rgba(255, 224, 130, ${alpha})`
+        : `rgba(255, 148, 36, ${alpha})`;
+      ctx.beginPath();
+      ctx.arc(cx + x2, cy + y1, p.size * (0.75 + 0.4 * depth), 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // 3. Thin outer rings & 5 thick rotating segmented arcs
+    const tSec = now * 0.001;
+    ctx.lineCap = 'round';
+    arcs.forEach((arc, idx) => {
+      const r = R * arc.rMul;
+      const start = arc.start + tSec * arc.speed * speedMul;
+      // Thin complete outer ring
+      ctx.strokeStyle = `rgba(255, 140, 26, ${0.14 + (idx % 2) * 0.08})`;
+      ctx.lineWidth = 1.0;
+      ctx.beginPath();
+      ctx.arc(cx, cy, r, 0, Math.PI * 2);
+      ctx.stroke();
+
+      // Thick glowing arc
+      ctx.strokeStyle = idx % 2 === 0
+        ? `rgba(255, 155, 42, ${0.72 + audioLevel * 0.25})`
+        : `rgba(255, 195, 78, ${0.58 + audioLevel * 0.25})`;
+      ctx.lineWidth = arc.thick * (0.85 + audioLevel * 0.35);
+      ctx.beginPath();
+      ctx.arc(cx, cy, r, start, start + arc.len);
+      ctx.stroke();
+    });
+
+    // 4. 34 radial rays lengthening with audio level
+    for (let i = 0; i < N_RAYS; i++) {
+      const ray = rays[i];
+      const ang = ray.angle + tSec * 0.08 * (i % 2 === 0 ? 1 : -1);
+      const pulse = 0.85 + 0.22 * Math.sin(tSec * ray.speed + ray.phase);
+      const len = R * (ray.baseLen * pulse + 0.55 + audioLevel * 0.95);
+      const x0 = cx + Math.cos(ang) * (R * 0.26);
+      const y0 = cy + Math.sin(ang) * (R * 0.26);
+      const x1 = cx + Math.cos(ang) * len;
+      const y1 = cy + Math.sin(ang) * len;
+      const grad = ctx.createLinearGradient(x0, y0, x1, y1);
+      grad.addColorStop(0, ray.bright ? 'rgba(255, 245, 190, 0.85)' : 'rgba(255, 185, 75, 0.55)');
+      grad.addColorStop(0.55, 'rgba(255, 130, 20, 0.35)');
+      grad.addColorStop(1, 'rgba(255, 95, 10, 0)');
+      ctx.strokeStyle = grad;
+      ctx.lineWidth = ray.width * (ray.bright ? 1.4 : 1.0);
+      ctx.beginPath();
+      ctx.moveTo(x0, y0);
+      ctx.lineTo(x1, y1);
+      ctx.stroke();
+    }
+
+    // 5. Rotating 64-point Fibonacci wireframe icosphere
+    const cosY = Math.cos(rotY), sinY = Math.sin(rotY);
+    const cosX = Math.cos(rotX), sinX = Math.sin(rotX);
+    const proj = new Array(N_PTS);
+    for (let i = 0; i < N_PTS; i++) {
+      const p = pts[i];
+      const x1 = p.x * cosY + p.z * sinY;
+      const z1 = -p.x * sinY + p.z * cosY;
+      const y2 = p.y * cosX - z1 * sinX;
+      const z2 = p.y * sinX + z1 * cosX;
+      const persp = 2.8 / (2.8 - z2 * 0.65);
+      proj[i] = { x: cx + x1 * R * persp, y: cy + y2 * R * persp, z: z2 };
+    }
+    ctx.lineWidth = 1.05;
+    for (let e = 0; e < edges.length; e++) {
+      const a = proj[edges[e][0]];
+      const b = proj[edges[e][1]];
+      const zAvg = (a.z + b.z) * 0.5;
+      const alpha = Math.max(0.12, Math.min(0.88, 0.38 + zAvg * 0.44));
+      ctx.strokeStyle = `rgba(255, 152, 40, ${alpha})`;
+      ctx.beginPath();
+      ctx.moveTo(a.x, a.y);
+      ctx.lineTo(b.x, b.y);
+      ctx.stroke();
+    }
+    // Vertices shimmer
+    for (let i = 0; i < N_PTS; i++) {
+      const p = proj[i];
+      const alpha = Math.max(0.15, 0.45 + p.z * 0.45);
+      ctx.fillStyle = `rgba(255, 210, 110, ${alpha})`;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.z > 0 ? 1.8 : 1.1, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // 6. Glowing white-yellow core
+    const coreR = R * (0.44 + audioLevel * 0.16);
+    const core = ctx.createRadialGradient(cx, cy, 0, cx, cy, coreR);
+    core.addColorStop(0, 'rgba(255, 255, 245, 1)');
+    core.addColorStop(0.28, 'rgba(255, 244, 178, 0.96)');
+    core.addColorStop(0.56, 'rgba(255, 168, 42, 0.72)');
+    core.addColorStop(0.82, 'rgba(255, 110, 12, 0.24)');
+    core.addColorStop(1, 'rgba(255, 80, 0, 0)');
+    ctx.fillStyle = core;
+    ctx.beginPath();
+    ctx.arc(cx, cy, coreR, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 7. Action emoji centered over the core (0.3 * orbRadius, 150ms cross-fade, gentle pulse/flip)
+    const desiredEmoji = resolveEmoji(now);
+    setEmojiInternal(desiredEmoji);
+    const fadeProgress = Math.min(1, (now - emojiFadeStart) / EMOJI_FADE_MS);
+    const emojiSize = Math.max(20, Math.round(R * 0.56)); // ~0.3 * full visual orb radius
+
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = `${emojiSize}px "Apple Color Emoji", "Noto Color Emoji", "Segoe UI Emoji", sans-serif`;
+
+    function drawEmojiGlyph(glyph, alpha, flipPhase) {
+      if (!glyph || alpha <= 0.01) return;
+      ctx.save();
+      ctx.translate(cx, cy);
+      const pulseScale = 1 + 0.07 * Math.sin(now * 0.006);
+      const flipScaleX = state === 'thinking' && !explicitEmoji
+        ? (0.78 + 0.22 * Math.abs(Math.cos(flipPhase)))
+        : 1;
+      ctx.scale(pulseScale * flipScaleX, pulseScale);
+      ctx.globalAlpha = alpha;
+      ctx.shadowColor = 'rgba(255, 140, 26, 0.95)';
+      ctx.shadowBlur = 14;
+      ctx.fillText(glyph, 0, 2);
+      ctx.restore();
+    }
+
+    const flipPhase = ((now - thinkStart) / 700) * Math.PI;
+    if (fadeProgress < 1 && prevEmoji) {
+      drawEmojiGlyph(prevEmoji, 1 - fadeProgress, flipPhase);
+    }
+    if (currEmoji) {
+      drawEmojiGlyph(currEmoji, fadeProgress, flipPhase);
+    }
+  }
+
+  requestAnimationFrame(draw);
+})();
+</script>
+</body>
+</html>

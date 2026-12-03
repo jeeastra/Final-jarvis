@@ -1,0 +1,20 @@
+<resources>
+    <string name="app_name">Jarvis</string>
+    <string name="accessibility_description">Jarvis Phone Control Accessibility Service: lets Jarvis read the active screen, open apps reliably, and automate taps/typing when you ask by voice.</string>
+    <string name="tile_label">Jarvis</string>
+    <string name="notif_channel_name">Jarvis Assistant</string>
+    <string name="notif_alert_channel_name">Jarvis Alerts</string>
+    <string name="action_stop">STOP</string>
+    <string name="action_wake">WAKE</string>
+    <string name="btn_start">START</string>
+    <string name="btn_stop">STOP</string>
+    <string name="cd_settings">Open Settings</string>
+    <string name="cd_diagnostics">Open Diagnostics</string>
+    <string name="cd_logs">Open Activity Logs</string>
+    <string name="cd_close">Close Panel</string>
+    <string name="cd_send">Send Message</string>
+    <string name="cd_paste">Paste from Clipboard</string>
+    <string name="cd_voice_test">Test ElevenLabs Voice</string>
+    <string name="cd_undo">Undo Last UI or Config Change</string>
+    <string name="cd_reset_ui">Reset UI to Default</string>
+</resources>

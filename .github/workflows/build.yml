@@ -1,0 +1,66 @@
+name: Build Jarvis APK
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Bootstrap from zip if present
+        run: |
+          if [ -f "jarvis-android.zip" ]; then
+            unzip -o jarvis-android.zip -d .
+            rm -f jarvis-android.zip
+            git config user.name "jarvis-bot"
+            git config user.email "jarvis-bot@users.noreply.github.com"
+            git add -A
+            git commit -m "Bootstrap Jarvis project from zip" || true
+            git push || true
+          fi
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Ensure stable debug keystore
+        run: |
+          if [ ! -f "debug.keystore" ]; then
+            keytool -genkey -v -keystore debug.keystore -storepass android \
+              -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 \
+              -validity 10000 -dname "CN=Jarvis Debug,O=Jarvis,C=IN"
+            git config user.name "jarvis-bot"
+            git config user.email "jarvis-bot@users.noreply.github.com"
+            git add debug.keystore
+            git commit -m "Add stable debug keystore" || true
+            git push || true
+          fi
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Build Debug APK
+        run: gradle assembleDebug --no-daemon
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: jarvis-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: Jarvis Build ${{ github.run_number }}
+          files: app/build/outputs/apk/debug/app-debug.apk

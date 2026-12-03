@@ -1,0 +1,6 @@
+{
+  "name": "Jarvis",
+  "description": "Free voice-first Hinglish personal assistant with glowing holographic orb, offline wake word, ElevenLabs voice, phone control, live monitoring, YouTube channel manager, and GitHub self-modification.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
